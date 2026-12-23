@@ -1,0 +1,18 @@
+{
+  "name": "codeisland-tunnel-remote",
+  "displayName": "CodeIsland Tunnels (this machine)",
+  "description": "Passes agent hooks on this machine to CodeIsland on your Mac.",
+  "version": "0.1.0",
+  "publisher": "codeisland",
+  "engines": { "vscode": "^1.90.0" },
+  "extensionKind": ["workspace"],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:codeisland.remote.version",
+    "onCommand:codeisland.remote.start",
+    "onCommand:codeisland.remote.stop",
+    "onCommand:codeisland.remote.exec"
+  ],
+  "capabilities": { "untrustedWorkspaces": { "supported": true } }
+}

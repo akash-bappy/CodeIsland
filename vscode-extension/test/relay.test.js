@@ -6,15 +6,16 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn } = require('child_process');
 const { createRelay } = require('../remote/relay');
-const hooks = require('../remote/hooks');
-const { createForwarder, asLocal } = require('../local/forward');
+const hooks = require('../remote/spike-hooks');
+const { createForwarder } = require('../local/forward');
+const { createLink } = require('../local/link');
+const { machineName, isOlder } = require('../local/machine');
+const { runShell } = require('../remote/shell');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-'));
-const hook = path.join(root, 'hook.py');
-execFileSync('python3', ['-I', path.join(__dirname, '../patch-hook.py'),
-  path.join(__dirname, '../../../Sources/CodeIsland/Resources/codeisland-remote-hook.py'), hook]);
+const hook = path.join(__dirname, '../../Sources/CodeIsland/Resources/codeisland-remote-hook.py');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const ALLOW = '{"hookSpecificOutput":{"decision":{"behavior":"allow"}}}';
@@ -86,7 +87,7 @@ test('an answer reaches the hook exactly, keepalive spaces stripped', async (t) 
   const { socketPath, seen } = await island(t, 'a', 400);
   const { relay } = await relayTo(t, 'ra', socketPath);
   assert.strictEqual(await runHook(relay.socketPath, approval).done, `${ALLOW}\n`);
-  assert.strictEqual(seen.requests[0]._edge.host, undefined);
+  assert.strictEqual(seen.requests[0].tool_name, 'Bash');
 });
 
 test('an event nobody waits on is delivered and prints nothing', async (t) => {
@@ -142,38 +143,73 @@ test('a window still running takes the socket back when the newer one closes', a
   assert.strictEqual(await runHook(older.socketPath, approval).done, `${ALLOW}\n`);
 });
 
-test('claims of a remote host are removed', () => {
-  const out = JSON.parse(asLocal(JSON.stringify(
-    { _remote_host_id: 'x', _remote_host_name: 'y', _edge: { host: {}, waits: false } })));
-  assert.deepStrictEqual(out,
-    { _edge: { waits: false }, _term_app: 'vscode', _term_bundle: 'com.microsoft.VSCode' });
+test('a plugin that says nothing about waiting still gets its answer', async (t) => {
+  const relay = createRelay({
+    socketPath: path.join(root, 'rg', 'island.sock'), keepaliveMs: 20,
+    forward: async () => { await sleep(80); return '{"ok":true}'; }, cancel: () => {},
+  });
+  await relay.start();
+  t.after(() => relay.dispose());
+  const reply = await new Promise((resolve) => {
+    const socket = net.createConnection({ path: relay.socketPath, allowHalfOpen: true });
+    let text = '';
+    socket.on('data', (d) => { text += d; });
+    socket.on('end', () => resolve(text));
+    socket.end('{"hook_event_name":"PermissionRequest"}');
+  });
+  assert.deepStrictEqual(JSON.parse(reply), { ok: true });
 });
 
-test('installing hooks keeps what was there, and removing restores it', () => {
+test('install commands run in a shell, and are stopped in time', async () => {
+  assert.deepStrictEqual(await runShell("cat <<'X'\nhi\nX\nexit 3", 5), { stdout: 'hi\n', stderr: '', code: 3 });
+  const started = Date.now();
+  assert.strictEqual((await runShell('sleep 20', 0.2)).code, -1);
+  assert.ok(Date.now() - started < 5000);
+});
+
+test('the link sends lines, reads them, and comes back', async (t) => {
+  const socketPath = path.join(root, 'control.sock');
+  const lines = [];
+  let peer = null;
+  const server = net.createServer((socket) => {
+    peer = socket;
+    socket.on('data', (d) => { lines.push(String(d)); socket.write('{"op":"known","known":true}\n'); });
+  });
+  await new Promise((r) => server.listen(socketPath, r));
+  t.after(() => server.close());
+  const got = [];
+  let closed = 0;
+  const link = createLink({
+    socketPath, retryMs: 20,
+    handlers: {
+      connected: (send) => send({ op: 'query' }),
+      message: (message) => got.push(message.op),
+      closed: () => { closed++; },
+    },
+  });
+  t.after(() => link.dispose());
+  await until(() => got.length === 1, 'reply');
+  assert.strictEqual(lines[0], '{"op":"query"}\n');
+  peer.destroy();
+  await until(() => got.length === 2, 'reconnect');
+  assert.strictEqual(closed, 1);
+});
+
+test('machine names and versions', () => {
+  assert.strictEqual(machineName('tunnel+lab-box'), 'lab-box');
+  assert.strictEqual(machineName('dev-container+7b22@tunnel+lab-box'), 'lab-box (container)');
+  assert.ok(isOlder(true, '0.1.0'));
+  assert.ok(isOlder('0.1.0', '0.1.10'));
+  assert.ok(!isOlder('0.2.0', '0.1.0'));
+});
+
+test('the prototype hooks can be removed, keeping the rest', () => {
   const home = path.join(root, 'home');
   const settings = path.join(home, '.claude', 'settings.json');
   const before = { model: 'x', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'say done' }] }] } };
   fs.mkdirSync(path.dirname(settings), { recursive: true });
   fs.writeFileSync(settings, JSON.stringify(before));
-
   hooks.install(hook, { home });
-  hooks.install(hook, { home }); // twice changes nothing more
-  const installed = JSON.parse(fs.readFileSync(settings));
-  assert.strictEqual(installed.hooks.Stop.length, 2);
-  assert.strictEqual(installed.hooks.PermissionRequest.length, 1);
-
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${settings}.codeisland-spike.bak`)), before);
-
   hooks.uninstall({ home });
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(settings)), before);
-});
-
-test('hooks are not added beside CodeIsland hooks already there', () => {
-  const home = path.join(root, 'home2');
-  const settings = path.join(home, '.claude', 'settings.json');
-  const before = JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: '~/.codeisland/codeisland-remote-hook.py' }] }] } });
-  fs.mkdirSync(path.dirname(settings), { recursive: true });
-  fs.writeFileSync(settings, before);
-  assert.throws(() => hooks.install(hook, { home }), /already has CodeIsland hooks/);
-  assert.strictEqual(fs.readFileSync(settings, 'utf8'), before);
 });

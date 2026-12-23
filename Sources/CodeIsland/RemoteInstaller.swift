@@ -65,7 +65,7 @@ struct RemoteSSH: Sendable {
 }
 
 enum RemoteInstaller {
-    private static let remoteHookVersion = "0.4.5"
+    private static let remoteHookVersion = "0.4.6"
     private static let remoteOpencodePluginVersion = "v9"
     private static let log = Logger(subsystem: "com.codeisland", category: "RemoteInstaller")
 
@@ -1700,6 +1700,12 @@ print(" · ".join(parts))
         step: String,
         ssh: RemoteSSH
     ) async -> RemoteCommandResult {
+        // A tunnel machine has no ssh route: its open window runs the command.
+        if host.kind == .vscode {
+            let result = await VSCodeBridge.shared.run(hostId: host.id, command: command, timeout: timeout)
+            log.notice("remote \(host.id, privacy: .public) \(step, privacy: .public): exit \(result.exitCode) through VS Code")
+            return result
+        }
         guard !host.sshTarget.isEmpty, host.unsafeSSHField == nil else {
             return RemoteCommandResult(stdout: "", stderr: "invalid host", exitCode: -1)
         }

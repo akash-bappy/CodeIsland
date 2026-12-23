@@ -212,7 +212,20 @@ struct TerminalActivator {
         sessionId: String? = nil,
         allowHerdr: Bool = true
     ) {
-        guard !session.isRemote else { return }
+        // A session on a tunnel machine lives in a VS Code window on this Mac.
+        if session.isRemote {
+            let target = MainActor.assumeIsolated {
+                RemoteManager.shared.vscodeJumpTarget(hostId: session.remoteHostId, cwd: session.cwd)
+            }
+            guard let target else { return }
+            if let sessionId {
+                NotificationCenter.default.post(
+                    name: .codeIslandDidJumpToSession, object: nil, userInfo: ["sessionId": sessionId]
+                )
+            }
+            activateIDEWindow(bundleId: target.bundleId, cwd: target.folder)
+            return
+        }
         // Every caller is a user action (click, shortcut, Buddy button): the
         // user is now dealing with this session, so its follow-ups stop.
         if let sessionId {

@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 # The `_edge` facts version (HookEdgeFacts.version on the island).
 EDGE_FACTS_VERSION = 1
 # Per-user socket path (#193): CodeIsland injects CODEISLAND_SOCKET_PATH via the hook
@@ -681,7 +681,8 @@ def _send_event(payload, expects_response, stays_for_reply=True):
             if not chunk:
                 break
             chunks.append(chunk)
-        response = b"".join(chunks)
+        # A relay writes spaces while a hook waits, to notice when it dies.
+        response = b"".join(chunks).strip()
         return response.decode("utf-8") if expects_response and response else None
     except (OSError, socket.error):
         # Socket may not exist or server may have shut down — fail silently (#45)

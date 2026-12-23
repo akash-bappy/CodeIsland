@@ -118,6 +118,9 @@ build_mac() {
     # Copy the SPM resource bundle into Contents/Resources/ (required for code signing)
     cp -R "$ARM_DIR/CodeIsland_CodeIsland.bundle" "$APP_BUNDLE/Contents/Resources/"
 
+    # The extension for VS Code tunnel machines; the app installs it.
+    python3 -I scripts/build-vscode-extension.py "$APP_BUNDLE/Contents/Resources"
+
     ENTITLEMENTS="CodeIsland.entitlements"
 
     # Use SIGN_ID env var, or auto-detect: prefer "Developer ID Application" for distribution,

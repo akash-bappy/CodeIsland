@@ -1,4 +1,4 @@
-// The remote end: listens where the remote hook already writes, and hands each
+// The remote end: listens where the remote hooks write, and hands each
 // request to `forward`. No VS Code here, so the tests can drive it.
 'use strict';
 const net = require('net');
@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const MAX_REQUEST_BYTES = 1024 * 1024; // the island's limit for a remote host
 
 function defaultSocketPath() {
-  return process.env.CODEISLAND_SPIKE_REMOTE_SOCKET || `/tmp/codeisland-${process.getuid()}/island.sock`;
+  return process.env.CODEISLAND_REMOTE_SOCKET || `/tmp/codeisland-${process.getuid()}/island.sock`;
 }
 
 // The folder must be this user's alone: the hook trusts what listens in it.
@@ -61,7 +61,8 @@ function createRelay({ socketPath = defaultSocketPath(), forward, cancel, log = 
     }
     const id = crypto.randomUUID();
     const event = String(payload.hook_event_name || payload.event || '?');
-    const waits = !!(payload._edge && payload._edge.waits === true);
+    // A client that says nothing about it (a plugin) may be waiting.
+    const waits = payload._edge?.waits !== false;
     const started = Date.now();
     const took = () => `${((Date.now() - started) / 1000).toFixed(1)}s`;
 

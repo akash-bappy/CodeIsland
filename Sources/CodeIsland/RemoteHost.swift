@@ -1,6 +1,16 @@
 import Foundation
 
 struct RemoteHost: Identifiable, Codable, Equatable, Sendable {
+    /// How the island reaches the host.
+    enum Kind: String, Codable, Sendable {
+        /// Over an ssh tunnel of its own.
+        case ssh
+        /// Through the VS Code windows open on it (``VSCodeBridge``);
+        /// `host` is the window's remote authority, `tunnel+name`.
+        case vscode
+    }
+
+    var kind: Kind
     var id: String
     var name: String
     var host: String
@@ -36,8 +46,10 @@ struct RemoteHost: Identifiable, Codable, Equatable, Sendable {
         autoConnect: Bool = false,
         authSocket: String = "",
         cwdFilter: String = "",
-        agentsRunAsOtherUsers: Bool = false
+        agentsRunAsOtherUsers: Bool = false,
+        kind: Kind = .ssh
     ) {
+        self.kind = kind
         self.id = id
         self.name = name
         self.host = host
@@ -54,6 +66,7 @@ struct RemoteHost: Identifiable, Codable, Equatable, Sendable {
     // with "", and before agentsRunAsOtherUsers with false (the owner-only socket).
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .ssh
         self.id = try c.decode(String.self, forKey: .id)
         self.name = try c.decode(String.self, forKey: .name)
         self.host = try c.decode(String.self, forKey: .host)

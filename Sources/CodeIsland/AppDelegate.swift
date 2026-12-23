@@ -68,6 +68,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Each remote host's hooks arrive on a socket of its own, bound when
         // the host connects: the socket, not the payload, names the host.
         RemoteManager.shared.hookSockets = RemoteHookSockets(appState: appState)
+        // An isolated instance listens beside its own socket and leaves the editors alone.
+        RemoteManager.shared.startVSCodeTunnels(install: !isolated)
 
         // Prewarm the usage footer off the launch path — first panel expansion
         // then shows data immediately instead of popping in a beat later.

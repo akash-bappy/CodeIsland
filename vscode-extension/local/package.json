@@ -1,0 +1,12 @@
+{
+  "name": "codeisland-tunnel",
+  "displayName": "CodeIsland Tunnels",
+  "description": "Shows agents on VS Code tunnel machines in CodeIsland on this Mac.",
+  "version": "0.1.0",
+  "publisher": "codeisland",
+  "engines": { "vscode": "^1.90.0" },
+  "extensionKind": ["ui"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished", "onCommand:codeisland.local.hook", "onCommand:codeisland.local.cancel"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true } }
+}

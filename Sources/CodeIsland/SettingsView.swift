@@ -130,13 +130,38 @@ private struct RemoteHostsPage: View {
 
     var body: some View {
         Form {
+            Section(l10n["vscode_tunnels_section"]) {
+                Toggle(l10n["vscode_tunnels_toggle"], isOn: Binding(
+                    get: { remoteManager.vscodeTunnelsEnabled },
+                    set: { remoteManager.setVSCodeTunnels($0) }
+                ))
+                .disabled(remoteManager.vscodeBusy)
+                Text(l10n["vscode_tunnels_hint"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if remoteManager.vscodeBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                if let message = remoteManager.vscodeMessage {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+            }
+
             Section(l10n["remote_hosts"]) {
                 if remoteManager.hosts.isEmpty {
                     Text(l10n["remote_hosts_empty"])
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(remoteManager.hosts) { remoteHost in
-                        RemoteHostRow(host: remoteHost)
+                        if remoteHost.kind == .vscode {
+                            VSCodeHostRow(host: remoteHost)
+                        } else {
+                            RemoteHostRow(host: remoteHost)
+                        }
                     }
                 }
             }
@@ -320,6 +345,86 @@ private struct RemoteHostRow: View {
         var updated = host
         updated.cwdFilter = trimmed
         remoteManager.updateHost(updated)
+    }
+}
+
+/// A machine reached through VS Code: it connects when a window on it is
+/// open, so there is nothing to connect here.
+private struct VSCodeHostRow: View {
+    @ObservedObject private var l10n = L10n.shared
+    @ObservedObject private var remoteManager = RemoteManager.shared
+    let host: RemoteHost
+
+    @State private var cwdFilterDraft = ""
+
+    private var statusText: String {
+        switch remoteManager.connectionStatus[host.id] ?? .disconnected {
+        case .connected: return l10n["remote_connected"]
+        case .connecting: return l10n["remote_connecting"]
+        case .disconnected: return l10n["vscode_waiting"]
+        case .failed(let message): return message
+        }
+    }
+
+    private var isOpen: Bool {
+        (remoteManager.connectionStatus[host.id] ?? .disconnected) != .disconnected
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(host.name)
+                    Text(l10n["vscode_host_label"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if remoteManager.installRunning[host.id] == true {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
+            Text(statusText)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+
+            if isOpen, let message = remoteManager.lastMessage[host.id], !message.isEmpty {
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(5)
+                    .textSelection(.enabled)
+                    .help(message)
+            }
+
+            TextField(l10n["remote_cwd_filter"], text: $cwdFilterDraft,
+                      prompt: Text(l10n["remote_cwd_filter_placeholder"]))
+                .font(.system(size: 11, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .onAppear { cwdFilterDraft = host.cwdFilter }
+                .onSubmit {
+                    var updated = host
+                    updated.cwdFilter = cwdFilterDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    remoteManager.updateHost(updated)
+                }
+
+            HStack(spacing: 8) {
+                Button(l10n["reinstall"]) {
+                    remoteManager.reconnect(id: host.id)
+                }
+                .disabled(!isOpen)
+
+                Button(role: .destructive) {
+                    remoteManager.removeHost(id: host.id)
+                } label: {
+                    Text(l10n["remote_remove"])
+                }
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 4)
     }
 }
 

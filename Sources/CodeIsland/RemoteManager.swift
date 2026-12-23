@@ -26,6 +26,20 @@ final class RemoteManager: ObservableObject {
 
     var onDisconnect: ((String) -> Void)?
 
+    // MARK: VS Code tunnel hosts
+    static let vscodeTunnelsKey = "vscodeTunnels"
+    @Published private(set) var vscodeTunnelsEnabled = false
+    @Published private(set) var vscodeBusy = false
+    @Published private(set) var vscodeMessage: String?
+    /// How long a machine stays connected with no window: a reload takes a
+    /// few seconds, and its sessions should survive it.
+    var vscodeDetachGrace: TimeInterval = 15
+    private var vscodeWindows: [String: [Int32: VSCodeAttachment]] = [:]
+    private var vscodeSockets: [String: String] = [:]
+    private var vscodeInstalled: Set<String> = []
+    private var vscodeInstalls: [String: Task<Void, Never>] = [:]
+    private var vscodeDetaches: [String: Task<Void, Never>] = [:]
+
     /// Where each host's hooks arrive on this Mac: a socket of the host's
     /// own, bound before its tunnel starts (``RemoteHookSockets``). The app
     /// sets it before ``startup()``; without it no host connects, for a
@@ -112,6 +126,7 @@ final class RemoteManager: ObservableObject {
         for host in hosts {
             disconnect(id: host.id)
         }
+        VSCodeBridge.shared.stop()
         hookSockets?.closeAll()
     }
 
@@ -147,6 +162,7 @@ final class RemoteManager: ObservableObject {
     }
 
     func removeHost(id: String) {
+        VSCodeBridge.shared.forget(hostId: id)
         disconnect(id: id)
         reconnectPolicy.forget(id)
         hosts.removeAll { $0.id == id }
@@ -157,6 +173,11 @@ final class RemoteManager: ObservableObject {
     }
 
     func reconnect(id: String) {
+        if isVSCodeHost(id) {
+            vscodeInstalled.remove(id)
+            vscodeInstallIfNeeded(hostId: id)
+            return
+        }
         disconnect(id: id)
         connect(id: id)
     }
@@ -164,6 +185,8 @@ final class RemoteManager: ObservableObject {
     func connect(id: String) {
         // User-initiated connect (or autoConnect at startup): the host is wanted
         // from now on. Drops any pending retry and starts with a fresh backoff.
+        // A tunnel machine connects when a window on it does.
+        guard !isVSCodeHost(id) else { return }
         apply(reconnectPolicy.userConnected(id), to: id)
     }
 
@@ -334,6 +357,7 @@ final class RemoteManager: ObservableObject {
     }
 
     func disconnect(id: String) {
+        forgetVSCodeWindows(id)
         cancelScheduledReconnect(id: id)
         // An explicit Disconnect: no retry, wake or network change brings the
         // host back until the user connects again.
@@ -528,6 +552,7 @@ final class RemoteManager: ObservableObject {
     }
 
     private func load() {
+        vscodeTunnelsEnabled = defaults.bool(forKey: Self.vscodeTunnelsKey)
         guard let data = defaults.data(forKey: hostsKey),
               let decoded = try? JSONDecoder().decode([RemoteHost].self, from: data) else {
             hosts = []
@@ -540,4 +565,143 @@ final class RemoteManager: ObservableObject {
         guard let data = try? JSONEncoder().encode(hosts) else { return }
         defaults.set(data, forKey: hostsKey)
     }
+
+    // MARK: - VS Code tunnel hosts
+
+    func vscodeHost(authority: String) -> RemoteHost? {
+        hosts.first { $0.kind == .vscode && $0.host == authority }
+    }
+
+    private func isVSCodeHost(_ id: String) -> Bool {
+        hosts.contains { $0.id == id && $0.kind == .vscode }
+    }
+
+    /// Starts listening for VS Code windows, if the user turned this on. With
+    /// `install`, the editors get this app's version of the extension.
+    func startVSCodeTunnels(install: Bool) {
+        guard vscodeTunnelsEnabled, VSCodeBridge.shared.start(manager: self) else { return }
+        if install { installVSCodeExtension(true) }
+    }
+
+    func setVSCodeTunnels(_ enabled: Bool) {
+        guard enabled != vscodeTunnelsEnabled else { return }
+        vscodeTunnelsEnabled = enabled
+        defaults.set(enabled, forKey: Self.vscodeTunnelsKey)
+        if enabled {
+            VSCodeBridge.shared.start(manager: self)
+        } else {
+            for host in hosts where host.kind == .vscode {
+                disconnect(id: host.id)
+            }
+            VSCodeBridge.shared.stop()
+        }
+        installVSCodeExtension(enabled)
+    }
+
+    private func installVSCodeExtension(_ installed: Bool) {
+        vscodeBusy = true
+        Task {
+            vscodeMessage = await VSCodeExtensionInstaller.set(installed: installed)
+            vscodeBusy = false
+        }
+    }
+
+    /// A window on the machine at `authority` is there: the machine gets a
+    /// host, and the host a socket, when it has none. Returns both.
+    func vscodeAttached(
+        authority: String, name: String, _ attachment: VSCodeAttachment
+    ) -> Result<(String, String), RemoteHookSocketFailure> {
+        let host: RemoteHost
+        if let known = vscodeHost(authority: authority) {
+            host = known
+        } else {
+            host = RemoteHost(name: name, host: authority, kind: .vscode)
+            addHost(host)
+        }
+        vscodeDetaches.removeValue(forKey: host.id)?.cancel()
+        let socket: String
+        if let open = vscodeSockets[host.id] {
+            socket = open
+        } else {
+            let opened = hookSockets?.open(for: host)
+                ?? .failure(.cannotListen(path: RemoteHookSockets.defaultFolders().directory))
+            switch opened {
+            case .success(let path): socket = path
+            case .failure(let failure): return .failure(failure)
+            }
+            vscodeSockets[host.id] = socket
+        }
+        vscodeWindows[host.id, default: [:]][attachment.window] = attachment
+        connectionStatus[host.id] = .connected
+        if lastMessage[host.id] == nil { lastMessage[host.id] = host.host }
+        return .success((host.id, socket))
+    }
+
+    /// Installs the hooks on a machine newly connected, as for an ssh host.
+    func vscodeInstallIfNeeded(hostId: String) {
+        guard !vscodeInstalled.contains(hostId), vscodeInstalls[hostId] == nil,
+              let host = hosts.first(where: { $0.id == hostId }),
+              let remoteSocket = vscodeWindows[hostId]?.values.first?.remoteSocket else { return }
+        installRunning[hostId] = true
+        vscodeInstalls[hostId] = Task {
+            let result = await installRemoteHooks(host, remoteSocket)
+            guard !Task.isCancelled else { return }
+            vscodeInstalls[hostId] = nil
+            installRunning[hostId] = false
+            lastMessage[hostId] = result.message
+            if result.ok, result.socketProblem == nil {
+                vscodeInstalled.insert(hostId)
+                connectionStatus[hostId] = .connected
+            } else {
+                let problem = result.socketProblem?.message(L10n.shared) ?? result.message
+                Self.log.error("tunnel host \(hostId, privacy: .public) install failed: \(problem, privacy: .public)")
+                lastMessage[hostId] = problem
+                connectionStatus[hostId] = .failed(problem)
+            }
+        }
+    }
+
+    func vscodeDetached(hostId: String, window: Int32) {
+        vscodeWindows[hostId]?[window] = nil
+        guard vscodeWindows[hostId]?.isEmpty == true else { return }
+        vscodeDetaches[hostId]?.cancel()
+        vscodeDetaches[hostId] = Task {
+            try? await Task.sleep(for: .seconds(vscodeDetachGrace))
+            guard !Task.isCancelled, vscodeWindows[hostId]?.isEmpty != false else { return }
+            disconnect(id: hostId)
+        }
+    }
+
+    private func forgetVSCodeWindows(_ id: String) {
+        vscodeDetaches.removeValue(forKey: id)?.cancel()
+        vscodeInstalls.removeValue(forKey: id)?.cancel()
+        vscodeWindows[id] = nil
+        vscodeSockets[id] = nil
+        vscodeInstalled.remove(id)
+    }
+
+    /// The editor and folder a click on a tunnel session's card goes to: the
+    /// window's folder that holds the session's, else the session's own. Nil
+    /// for any other session, or with no window on its machine.
+    func vscodeJumpTarget(hostId: String?, cwd: String?) -> (bundleId: String, folder: String?)? {
+        guard let hostId, let windows = vscodeWindows[hostId]?.values, !windows.isEmpty else { return nil }
+        let matches = windows.flatMap { window in
+            window.folders
+                .filter { folder in cwd == folder || cwd?.hasPrefix(folder + "/") == true }
+                .map { (window.bundleId, $0) }
+        }
+        if let best = matches.max(by: { $0.1.count < $1.1.count }) {
+            return (best.0, best.1)
+        }
+        return windows.first.map { ($0.bundleId, cwd) }
+    }
+}
+
+/// One VS Code window on a tunnel machine, as the island knows it.
+struct VSCodeAttachment: Sendable {
+    let window: Int32
+    let folders: [String]
+    let bundleId: String
+    /// Where the hooks on the machine write: the remote half listens there.
+    let remoteSocket: String
 }
