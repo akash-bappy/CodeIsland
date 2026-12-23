@@ -61,6 +61,13 @@ final class UpdateChecker: NSObject, ObservableObject {
         }
         #endif
 
+        // A build of one's own: an official release would replace it, and
+        // what it adds with it.
+        if Bundle.main.object(forInfoDictionaryKey: "CodeIslandLocalBuild") as? Bool == true {
+            Self.log.info("Local build: Sparkle is off")
+            return
+        }
+
         if isHomebrewInstall {
             Self.log.info("Homebrew install detected — disabling Sparkle auto-checks")
             updater.automaticallyChecksForUpdates = false

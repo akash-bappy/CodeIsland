@@ -18,6 +18,8 @@
 	<string>1.0.43</string>
 	<key>CFBundleVersion</key>
 	<string>1.0.43</string>
+	<key>CodeIslandLocalBuild</key>
+	<true/>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
